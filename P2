@@ -1,0 +1,1974 @@
+org 0x100
+
+jmp start
+
+; ==========================================
+; DATA VARIABLES
+; ==========================================
+car_pos dw 3762          
+old_car_pos dw 3762        
+
+rand_seed dw 1234        
+
+; Item Positions
+bonus_pos dw 0
+fuel_pos dw 0
+
+; Obstacle Positions
+obstacle_pos dw 0
+obstacle2_pos dw 0
+
+; Stats
+fuel dw 200                 
+max_fuel dw 200             
+frame_counter db 0
+fuel_delay_counter db 0     
+death_reason db 0          ; 0=Crash, 1=Fuel Empty, 2=Manual Quit
+
+score dw 0
+score_buffer db "00000", 0
+
+; --- DIFFICULTY VARIABLES ---
+game_speed_delay dw 3
+fuel_consumption_rate db 8
+
+; --- ANIMATION & MUSIC VARIABLES ---
+tree_positions times 30 dw 0
+tree_types times 30 db 0
+tree_count dw 0
+tree_frame_counter db 0
+
+; Road Animation
+road_anim_state db 0     ; Toggles between 0 and 1
+road_anim_delay db 0     ; Controls speed of road lines
+
+; Background Music Data
+music_tick db 0
+music_idx dw 0
+; Racing Bassline (Divisors for Frequency)
+; Pattern: Low driving beat
+music_notes dw 9121, 9121, 0, 9121, 8126, 8126, 0, 8126
+            dw 7239, 7239, 0, 7239, 6087, 6087, 7239, 8126
+            dw 0xFFFF ; End marker
+music_on db 1
+
+; --- PLAYER DATA ---
+player_name db 20 ;dup(' ') 
+player_id   db 20 ;dup(' ') 
+input_idx   dw 0
+
+; Input State
+current_lane dw 1        
+esc_pressed db 0
+old_keyboard_isr dd 0
+
+; Confirmation Screen State
+quit_confirm_active db 0 
+confirm_selection db 0   
+popup_buffer times 200 dw 0  
+
+; Movement State
+input_flag db 0           
+move_up_flag db 0
+move_down_flag db 0
+
+; Pause State
+paused db 0
+
+; === TEXT STRINGS ===
+score_lbl db "SCORE:", 0
+fuel_lbl db "FUEL:", 0
+pause_msg db "[ PAUSED ]", 0
+pause_len equ 10
+ready_msg db "PRESS ANY KEY TO START", 0 
+ready_len equ 22
+restart_msg db "Press 'R' to Restart / 'ESC' to Exit", 0
+
+; Start Screen Strings (Unused but kept structure)
+str_game_title    db "BONUT PAINT HAI", 0
+str_subtitle      db "STREET RACING EDITION", 0
+str_dev1          db "Dev 1: Abdul Rafay", 0
+str_dev2          db "Dev 2: Muhammad Qasim", 0
+str_press_s       db "PRESS 'S' TO START", 0  
+
+; Instruction Screen Strings (Unused but kept structure)
+str_inst_header   db "--- INSTRUCTIONS ---", 0
+str_inst_1        db "Use ARROW KEYS to move", 0
+str_inst_2        db "Avoid Cars & Collect Coins", 0
+str_inst_3        db "Collect FUEL to survive", 0
+str_inst_4        db "Press 'P' to Pause", 0
+str_inst_5        db "Press 'ESC' to Quit", 0
+str_launch        db "Press 'S' to NEXT", 0
+
+; Input & Diff Screen Strings
+str_enter_det     db "--- PLAYER DETAILS ---", 0
+str_enter_name    db "Enter Name: ", 0
+str_enter_id      db "Enter ID:   ", 0
+str_diff_title    db "--- SELECT DIFFICULTY ---", 0
+str_diff_e        db "Press 'E' for EASY MODE", 0
+str_diff_h        db "Press 'H' for HARD MODE", 0
+str_diff_desc1    db "(Normal Speed, Normal Fuel)", 0
+str_diff_desc2    db "(Fast Speed, Fast Fuel Drain)", 0
+
+; Popup Strings
+confirm_msg1 db "Do you want to quit?", 0
+confirm_len1 equ 20
+confirm_msg2 db "    (Y)es / (N)o    ", 0
+confirm_len2 equ 20
+
+; End Screen
+gameover_msg db "=== GAME OVER ===", 0
+final_score_msg db "Final Score: ", 0
+outfuel_msg db " OUT OF FUEL! ", 0
+rip_message db "    CRASHED!    ", 0
+quit_message db "    GAME QUIT    ", 0
+str_player_lbl db "Player: ", 0
+str_id_lbl     db "ID: ", 0
+
+; ==========================================
+; UTILS
+; ==========================================
+
+get_random:
+    push dx
+    mov ax, [rand_seed]
+    mov dx, 31821
+    mul dx
+    add ax, 13849
+    mov [rand_seed], ax
+    pop dx
+    ret
+
+clear_screen:
+    mov ax, 0xb800
+    mov es, ax
+    mov di, 0
+    mov si, 0
+    mov cx, 2000
+    mov ax, 0x0720
+    cld
+    rep stosw
+    ret
+
+; ==========================================
+; SOUND EFFECTS
+; ==========================================
+
+speaker_on:
+    push ax
+    in al, 61h
+    or al, 3
+    out 61h, al
+    pop ax
+    ret
+
+speaker_off:
+    push ax
+    in al, 61h
+    and al, 0xFC
+    out 61h, al
+    pop ax
+    ret
+
+set_pitch:
+    push ax
+    mov al, 10110110b
+    out 43h, al
+    pop ax
+    out 42h, al 
+    mov al, ah
+    out 42h, al 
+    ret
+
+delay_sfx:
+    push cx
+    mov cx, 0x900 
+    d_sfx: loop d_sfx
+    pop cx
+    ret
+
+delay_long:
+    push cx
+    mov cx, 0x0005
+    d_long_outer:
+        push cx
+        mov cx, 0xFFFF
+        d_long_inner: loop d_long_inner
+        pop cx
+        loop d_long_outer
+    pop cx
+    ret
+
+sfx_coin:
+    ; Pause background music momentarily
+    mov byte [music_on], 0
+    call speaker_off ; Stop current note
+    
+    push ax
+    push cx
+    call speaker_on
+    mov ax, 2000    
+    call set_pitch
+    call delay_sfx
+    mov ax, 1200    
+    call set_pitch
+    call delay_sfx
+    call speaker_off
+    pop cx
+    pop ax
+    
+    ; Resume background music
+    mov byte [music_on], 1
+    ret
+
+sfx_fuel:
+    mov byte [music_on], 0
+    call speaker_off
+    
+    push ax
+    push cx
+    call speaker_on
+    mov ax, 4560
+    call set_pitch
+    call delay_sfx
+    call delay_sfx
+    mov ax, 3600
+    call set_pitch
+    call delay_sfx
+    call delay_sfx
+    mov ax, 3040
+    call set_pitch
+    call delay_sfx
+    call delay_sfx
+    call speaker_off
+    pop cx
+    pop ax
+    
+    mov byte [music_on], 1
+    ret
+
+; ==========================================
+; BACKGROUND MUSIC
+; ==========================================
+update_music:
+    cmp byte [music_on], 0
+    je mus_ret
+    
+    inc byte [music_tick]
+    cmp byte [music_tick], 4  ; Change note speed
+    jb mus_keep_playing
+    
+    mov byte [music_tick], 0
+    
+    mov si, music_notes
+    add si, [music_idx]
+    
+    mov ax, [si]
+    cmp ax, 0xFFFF     ; Check end of song
+    je reset_music
+    
+    cmp ax, 0          ; Check for rest (silence)
+    je play_silence
+    
+    ; Play Note
+    push ax
+    mov al, 10110110b
+    out 43h, al
+    pop ax
+    out 42h, al
+    mov al, ah
+    out 42h, al
+    in al, 61h
+    or al, 3
+    out 61h, al
+    jmp next_note_prep
+
+play_silence:
+    in al, 61h
+    and al, 0xFC
+    out 61h, al
+    jmp next_note_prep
+
+reset_music:
+    mov word [music_idx], 0
+    jmp update_music
+
+next_note_prep:
+    add word [music_idx], 2
+    
+mus_keep_playing:
+mus_ret:
+    ret
+
+stop_music_completely:
+    in al, 61h
+    and al, 0xFC
+    out 61h, al
+    ret
+
+; ==========================================
+; START SCREEN (UNUSED)
+; ==========================================
+; (Code kept for structure compatibility but not called)
+
+; ==========================================
+; INSTRUCTION SCREEN (UNUSED)
+; ==========================================
+
+draw_centered_text:
+    push di
+    push ax
+    push si
+    mov cx, 0
+    len_loop:
+        cmp byte [si], 0
+        je len_done
+        inc cx
+        inc si
+        jmp len_loop
+    len_done:
+        pop si
+    mov ax, 80
+    sub ax, cx
+    shr ax, 1        
+    push ax          
+    mov ax, bx       
+    mov dx, 160
+    mul dx
+    mov di, ax
+    pop ax           
+    shl ax, 1        
+    add di, ax
+    pop ax           
+    print_center_loop:
+        lodsb
+        cmp al, 0
+        je print_center_done
+        stosw
+        jmp print_center_loop
+    print_center_done:
+    pop di
+    ret
+
+draw_inst_bg:
+    mov ax, 0xb800
+    mov es, ax
+    xor di, di
+    mov cx, 2000
+    mov ax, 0x1F20  
+    rep stosw
+    mov di, 0
+    mov cx, 80
+    mov ax, 0x1FCD  
+    rep stosw
+    mov di, 3840    
+    mov cx, 80
+    rep stosw
+    ret
+
+; ==========================================
+; PLAYER DETAILS
+; ==========================================
+get_player_details:
+    call clear_screen
+    call draw_inst_bg
+    
+    mov si, str_enter_det
+    mov bx, 4
+    mov ah, 0x1E
+    call draw_centered_text
+
+    mov ah, 02h
+    mov bh, 0
+    mov dh, 10
+    mov dl, 25
+    int 10h
+    mov si, str_enter_name
+    mov bl, 0x1F
+    call print_string_attr
+
+    mov di, player_name
+    call get_string_input
+
+    mov ah, 02h
+    mov bh, 0
+    mov dh, 13
+    mov dl, 25
+    int 10h
+    mov si, str_enter_id
+    mov bl, 0x1F
+    call print_string_attr
+
+    mov di, player_id
+    call get_string_input
+    ret
+
+get_string_input:
+    mov cx, 0 
+input_loop:
+    mov ah, 0
+    int 16h
+    cmp al, 13 
+    je input_done
+    cmp al, 8 
+    je handle_backspace
+    cmp cx, 15 
+    jae input_loop
+    mov [di], al
+    inc di
+    inc cx
+    mov ah, 0Eh
+    int 10h
+    jmp input_loop
+handle_backspace:
+    cmp cx, 0
+    je input_loop
+    dec di
+    mov byte [di], ' ' 
+    dec cx
+    mov ah, 0Eh
+    mov al, 8
+    int 10h
+    mov al, ' '
+    int 10h
+    mov al, 8
+    int 10h
+    jmp input_loop
+input_done:
+    mov byte [di], 0 
+    ret
+    
+print_string_attr:
+    lodsb             
+    cmp al, 0         
+    je print_attr_done
+    mov ah, 09h       
+    mov bh, 0         
+    mov cx, 1         
+    int 10h
+    push ax
+    mov ah, 03h       
+    int 10h
+    inc dl            
+    mov ah, 02h       
+    int 10h
+    pop ax
+    jmp print_string_attr
+print_attr_done:
+    ret
+
+; ==========================================
+; DIFFICULTY SELECTION
+; ==========================================
+select_difficulty:
+    call clear_screen
+    call draw_inst_bg
+    mov si, str_diff_title
+    mov bx, 5
+    mov ah, 0x4E 
+    call draw_centered_text
+    mov si, str_diff_e
+    mov bx, 10
+    mov ah, 0x0A 
+    call draw_centered_text
+    mov si, str_diff_desc1
+    mov bx, 11
+    mov ah, 0x07 
+    call draw_centered_text
+    mov si, str_diff_h
+    mov bx, 14
+    mov ah, 0x0C 
+    call draw_centered_text
+    mov si, str_diff_desc2
+    mov bx, 15
+    mov ah, 0x07 
+    call draw_centered_text
+diff_wait:
+    mov ah, 0
+    int 16h
+    cmp al, 'e'
+    je set_easy
+    cmp al, 'E'
+    je set_easy
+    cmp al, 'h'
+    je set_hard
+    cmp al, 'H'
+    je set_hard
+    jmp diff_wait
+set_easy:
+    mov word [game_speed_delay], 3       
+    mov byte [fuel_consumption_rate], 8 
+    ret
+set_hard:
+    mov word [game_speed_delay], 1       
+    mov byte [fuel_consumption_rate], 4 
+    ret
+
+; ==========================================
+; TRANSITION
+; ==========================================
+
+transition_wipe:
+    mov ax, 0xb800
+    mov es, ax
+    mov di, 0
+    mov cx, 25      
+    wipe_loop:
+        push cx
+        push di
+        mov cx, 80
+        mov ax, 0x0020 
+        rep stosw
+        mov cx, 0x2FFF
+        wipe_delay: loop wipe_delay
+        pop di
+        add di, 160 
+        pop cx
+        loop wipe_loop
+    call clear_screen
+    ret
+
+; ==========================================
+; TREE SYSTEM
+; ==========================================
+
+init_trees:
+    mov word [tree_count], 0
+    mov cx, 20
+    mov si, tree_positions
+    mov di, tree_types
+    
+    init_tree_loop:
+        push cx
+        
+        call get_random
+        and ax, 21
+        add ax, 2
+        mov bx, 160
+        mul bx
+        mov [si], ax  
+        
+        call get_random
+        test ax, 1
+        jnz tree_right_side
+        
+        call get_random
+        and ax, 13
+        add ax, 3
+        shl ax, 1
+        add [si], ax
+        jmp tree_type_select
+        
+        tree_right_side:
+        call get_random
+        and ax, 13
+        add ax, 63
+        shl ax, 1
+        add [si], ax
+        
+        tree_type_select:
+        call get_random
+        and al, 1
+        add al, 1
+        mov [di], al
+        
+        add si, 2
+        inc di
+        inc word [tree_count]
+        
+        pop cx
+        dec cx
+        cmp cx, 0
+        jne init_tree_loop
+    ret
+
+draw_trees:
+    mov ax, 0xb800
+    mov es, ax
+    mov cx, [tree_count]
+    cmp cx, 0
+    jne trees_start
+    jmp trees_done_far
+    
+    trees_start:
+    mov si, tree_positions
+    mov di, tree_types
+    
+    draw_tree_loop:
+        push cx
+        push si
+        push di
+        
+        mov bx, [si]
+        cmp bx, 160
+        jae check_max_pos
+        jmp skip_tree_far
+        
+        check_max_pos:
+        cmp bx, 3840
+        jb check_grass_area
+        jmp skip_tree_far
+        
+        check_grass_area:
+        mov ax, bx
+        xor dx, dx
+        mov cx, 160
+        div cx
+        mov bx, dx
+        shr bx, 1
+        cmp bx, 22
+        jb draw_this_tree
+        cmp bx, 60
+        jae draw_this_tree
+        jmp skip_tree_far
+        
+        draw_this_tree:
+        mov bx, [si]
+        
+        mov al, [di]
+        cmp al, 1
+        je draw_big_oak
+        
+        sub bx, 2
+        mov ax, 0x2A20
+        mov [es:bx], ax
+        mov ax, 0x2A06
+        mov [es:bx+2], ax
+        mov ax, 0x2A20
+        mov [es:bx+4], ax
+        add bx, 160
+        cmp bx, 3840
+        jae skip_tree_far
+        mov ax, 0x2A7C
+        mov [es:bx+2], ax
+        jmp skip_tree_far
+        
+        draw_big_oak:
+        sub bx, 2
+        mov ax, 0x2A05
+        mov [es:bx], ax
+        mov ax, 0x2A05
+        mov [es:bx+2], ax
+        mov ax, 0x2A05
+        mov [es:bx+4], ax
+        add bx, 160
+        cmp bx, 3840
+        jae skip_tree_far
+        mov ax, 0x2A7C
+        mov [es:bx+2], ax
+        
+        skip_tree_far:
+        pop di
+        pop si
+        pop cx
+        
+        add si, 2
+        inc di
+        dec cx
+        jnz draw_tree_loop
+        
+    trees_done_far:
+    ret
+
+move_trees:
+    inc byte [tree_frame_counter]
+    mov al, 2
+    cmp word [game_speed_delay], 1
+    jne check_tree_frame
+    mov al, 1
+    
+    check_tree_frame:
+    cmp byte [tree_frame_counter], al
+    jae continue_move
+    jmp skip_tree_move_far
+    
+    continue_move:
+    mov byte [tree_frame_counter], 0
+    
+    mov cx, [tree_count]
+    cmp cx, 0
+    jne start_move_loop
+    jmp skip_tree_move_far
+    
+    start_move_loop:
+    mov si, tree_positions
+    mov di, tree_types
+    
+    move_tree_loop:
+        push cx
+        push si
+        push di
+        
+        mov bx, [si]
+        cmp bx, 160
+        jae check_max_erase
+        jmp skip_erase_tree_far
+        
+        check_max_erase:
+        cmp bx, 3680
+        jb do_erase
+        jmp skip_erase_tree_far
+        
+        do_erase:
+        mov ax, 0xb800
+        mov es, ax
+        sub bx, 2
+        mov ax, 0x2020
+        mov [es:bx], ax
+        mov [es:bx+2], ax
+        mov [es:bx+4], ax
+        add bx, 162
+        cmp bx, 3840
+        jae skip_erase_tree_far
+        mov [es:bx], ax
+        
+        skip_erase_tree_far:
+        
+        add word [si], 160
+        
+        cmp word [si], 3680
+        jb tree_still_visible_far
+        
+        call get_random
+        and ax, 3
+        add ax, 2
+        mov bx, 160
+        mul bx
+        mov [si], ax
+        
+        call get_random
+        test ax, 1
+        jz respawn_left_far
+        
+        call get_random
+        and ax, 13
+        add ax, 63
+        shl ax, 1
+        add [si], ax
+        jmp respawn_done_far
+        
+        respawn_left_far:
+        call get_random
+        and ax, 13
+        add ax, 3
+        shl ax, 1
+        add [si], ax
+        
+        respawn_done_far:
+        
+        tree_still_visible_far:
+        
+        pop di
+        pop si
+        pop cx
+        
+        add si, 2
+        inc di
+        dec cx
+        jnz move_tree_loop
+    
+    skip_tree_move_far:
+    ret
+
+; ==========================================
+; GAME DRAWING
+; ==========================================
+
+draw_background:
+    mov ax, 0xb800
+    mov es, ax
+    mov di, 0
+    mov cx, 80
+    mov ax, 0x0020
+    rep stosw
+    mov di, 160
+    mov cx, 24              
+    draw_bg_rows:
+        push cx
+        mov ax, 0x2020 
+        mov cx, 22        
+        rep stosw
+        mov ax, 0x4020
+        mov cx, 1
+        rep stosw
+        mov ax, 0x0820  
+        mov cx, 36        
+        rep stosw
+        mov ax, 0x4020
+        mov cx, 1
+        rep stosw
+        mov ax, 0x2020
+        mov cx, 20
+        rep stosw
+        pop cx
+        loop draw_bg_rows
+    ; Note: Dashed lines are now handled in update_road_lines
+    ret
+
+update_road_lines:
+    ; Check if we need to update animation frame
+    inc byte [road_anim_delay]
+    cmp byte [road_anim_delay], 2
+    jb draw_the_road_lines
+    
+    mov byte [road_anim_delay], 0
+    xor byte [road_anim_state], 1 ; Toggle 0 or 1
+    
+    draw_the_road_lines:
+    mov ax, 0xb800
+    mov es, ax
+    
+    ; Lane 1 Line
+    mov di, 160 + 70
+    call draw_one_dashed_line
+    
+    ; Lane 2 Line
+    mov di, 160 + 94
+    call draw_one_dashed_line
+    ret
+
+draw_one_dashed_line:
+    push di
+    push ax
+    push bx
+    push cx
+    
+    ; If state is 1, shift starting position down one row (160 bytes)
+    cmp byte [road_anim_state], 1
+    jne start_drawing_line
+    add di, 160
+    
+    start_drawing_line:
+    mov cx, 12
+    draw_dash_loop_anim:
+        cmp di, 4000 ; Safety check
+        jae end_dash_draw
+        
+        mov ax, 0x08B3 ; Gray Pipe
+        mov [es:di], ax
+        
+        ; Clear the gap below it to create "movement" effect
+        mov bx, di
+        add bx, 160
+        cmp bx, 4000
+        jae skip_gap_clear
+        mov ax, 0x0820 ; Gray Space
+        mov [es:bx], ax
+        skip_gap_clear:
+        
+        add di, 320     
+        loop draw_dash_loop_anim
+        
+    end_dash_draw:
+    pop cx
+    pop bx
+    pop ax
+    pop di
+    ret
+
+erase_car:
+    mov ax, 0xb800
+    mov es, ax
+    mov di, [old_car_pos]
+    sub di, 164 
+    mov cx, 4
+    erase_car_loop:
+        push cx
+        push di
+        mov cx, 8
+        mov ax, 0x0820
+        rep stosw
+        pop di
+        add di, 160
+        pop cx
+        loop erase_car_loop
+    ret
+
+erase_object:
+    cmp di, 0
+    je skip_erase
+    mov ax, 0xb800
+    mov es, ax
+    sub di, 4 
+    mov cx, 4 
+    erase_obj_loop:
+        cmp di, 4000
+        jae skip_erase_row
+        push cx
+        push di
+        mov cx, 8
+        mov ax, 0x0820
+        rep stosw
+        pop di
+        pop cx
+        skip_erase_row:
+        add di, 160
+        loop erase_obj_loop
+    skip_erase:
+    ret
+
+draw_car:
+    mov ax, 0xb800
+    mov es, ax
+    mov di, [car_pos]
+    mov [old_car_pos], di
+    mov bx, di
+    sub bx, 2
+    mov ax, 0x085B 
+    mov [es:bx], ax
+    mov ax, 0x0C3D 
+    mov [es:bx+2], ax
+    mov ax, 0x0C1E 
+    mov [es:bx+4], ax
+    mov ax, 0x0C3D 
+    mov [es:bx+6], ax
+    mov ax, 0x085D 
+    mov [es:bx+8], ax
+    add bx, 160
+    mov ax, 0x0820
+    mov [es:bx], ax
+    mov ax, 0x0CB3 
+    mov [es:bx+2], ax
+    mov ax, 0x0B23 
+    mov [es:bx+4], ax
+    mov ax, 0x0CB3 
+    mov [es:bx+6], ax
+    mov ax, 0x0820
+    mov [es:bx+8], ax
+    add bx, 160
+    mov ax, 0x085B 
+    mov [es:bx], ax
+    mov ax, 0x0C3D 
+    mov [es:bx+2], ax
+    mov ax, 0x0CDB 
+    mov [es:bx+4], ax
+    mov ax, 0x0C3D 
+    mov [es:bx+6], ax
+    mov ax, 0x085D 
+    mov [es:bx+8], ax
+    ret
+
+draw_obstacle_at:
+    cmp di, 0
+    je ret_draw_obs_far
+    mov ax, 0xb800
+    mov es, ax
+    
+    ; Check which row the obstacle is on
+    mov ax, di
+    xor dx, dx
+    mov cx, 160
+    div cx       
+    cmp ax, 0
+    je draw_partial_obs
+    cmp ax, 22
+    jae check_exit_obs
+    cmp ax, 24
+    jae ret_draw_obs_far
+    
+    ; Draw full 3-row obstacle
+    push di
+    
+    ; Row 1: Rear tires
+    mov ax, 0x085B 
+    stosw
+    mov ax, 0x093D 
+    stosw
+    mov ax, 0x09DB 
+    stosw
+    mov ax, 0x093D 
+    stosw
+    mov ax, 0x085D 
+    stosw
+    
+    ; Row 2: Body with window
+    pop di
+    push di
+    add di, 160
+    mov ax, 0x0820
+    stosw
+    mov ax, 0x09B3
+    stosw
+    mov ax, 0x0323  ; Window
+    stosw
+    mov ax, 0x09B3
+    stosw
+    mov ax, 0x0820
+    stosw
+    
+    ; Row 3: Front with nose
+    pop di
+    add di, 320
+    mov ax, 0x085B
+    stosw
+    mov ax, 0x093D
+    stosw
+    mov ax, 0x091F  ; Nose
+    stosw
+    mov ax, 0x093D
+    stosw
+    mov ax, 0x085D
+    stosw
+    
+    ret
+    
+    ret_draw_obs_far:
+    ret
+    
+    check_exit_obs:
+    cmp ax, 23
+    jne draw_partial_obs
+    ; Exiting - draw front row only
+    push di
+    mov ax, 0x085B
+    stosw
+    mov ax, 0x093D
+    stosw
+    mov ax, 0x091F
+    stosw
+    mov ax, 0x093D
+    stosw
+    mov ax, 0x085D
+    stosw
+    pop di
+    ret
+    
+    draw_partial_obs:
+    cmp ax, 0
+    jne ret_draw_obs_far
+    ; Entering - draw rear row only
+    push di
+    mov ax, 0x085B 
+    stosw
+    mov ax, 0x093D 
+    stosw
+    mov ax, 0x09DB 
+    stosw
+    mov ax, 0x093D 
+    stosw
+    mov ax, 0x085D 
+    stosw
+    pop di
+    ret
+
+
+draw_coin_at:
+    cmp di, 0
+    je skip_coin
+    mov ax, 0xb800
+    mov es, ax
+    mov ax, 0x0E0F
+    mov [es:di], ax
+    mov ax, 0x0EFA
+    mov [es:di-2], ax
+    mov [es:di+2], ax
+    skip_coin:
+    ret
+
+draw_fuel_at:
+    cmp di, 0
+    je skip_fuel
+    mov ax, 0xb800
+    mov es, ax
+    mov ax, 0x4C46
+    mov [es:di], ax
+    skip_fuel:
+    ret
+
+play_crash_animation:
+    call stop_music_completely ; Stop music on crash
+    mov ax, 0xb800
+    mov es, ax
+    mov di, [car_pos]
+    sub di, 162         
+    mov al, 10110110b
+    out 43h, al
+    mov ax, 2000        
+    out 42h, al
+    mov al, ah
+    out 42h, al
+    in al, 61h
+    or al, 3
+    out 61h, al
+    push di
+    mov cx, 3             
+    f1_loop:
+        push cx
+        push di
+        mov cx, 5       
+        mov ax, 0x4E2A  
+        rep stosw
+        pop di
+        add di, 160     
+        pop cx
+        loop f1_loop
+    pop di
+    call anim_delay
+    mov ax, 4000
+    out 42h, al
+    mov al, ah
+    out 42h, al
+    push di
+    sub di, 162         
+    mov cx, 5             
+    f2_loop:
+        push cx
+        push di
+        mov cx, 7       
+        mov ax, 0x0C23  
+        rep stosw
+        pop di
+        add di, 160
+        pop cx
+        loop f2_loop
+    pop di
+    call anim_delay
+    mov ax, 8000
+    out 42h, al
+    mov al, ah
+    out 42h, al
+    push di
+    mov cx, 3
+    f3_loop:
+        push cx
+        push di
+        mov cx, 5
+        mov ax, 0x0840  
+        rep stosw
+        pop di
+        add di, 160
+        pop cx
+        loop f3_loop
+    pop di
+    call anim_delay
+    in al, 61h
+    and al, 0xFC
+    out 61h, al
+    ret
+
+anim_delay:
+    mov cx, 0x6FFF
+    d_loop:
+        nop
+        loop d_loop
+    ret
+
+draw_pause_overlay:
+    call stop_music_completely
+    mov ax, 0xb800
+    mov es, ax
+    mov di, 1920 + 70
+    mov si, pause_msg
+    mov ah, 0x1F
+    mov cx, pause_len
+    draw_pause:
+        lodsb
+        stosw
+        loop draw_pause
+    ret
+
+clear_pause_overlay:
+    mov byte [music_on], 1 ; Resume music
+    mov ax, 0xb800
+    mov es, ax
+    mov di, 1920 + 70
+    mov cx, pause_len
+    mov ax, 0x0820
+    rep stosw
+    ret
+
+save_popup_bg:
+    push ds             
+    mov ax, 0xb800
+    mov ds, ax          
+    mov ax, cs
+    mov es, ax          
+    mov si, 1280 + 50   
+    mov di, popup_buffer
+    mov cx, 6
+    save_bg_loop:
+        push cx
+        push si
+        mov cx, 28
+        rep movsw       
+        pop si
+        add si, 160     
+        pop cx
+        loop save_bg_loop
+    pop ds              
+    ret
+
+restore_popup_bg:
+    push ds             
+    mov ax, cs
+    mov ds, ax          
+    mov ax, 0xb800
+    mov es, ax          
+    mov si, popup_buffer 
+    mov di, 1280 + 50    
+    mov cx, 6
+    restore_bg_loop:
+        push cx
+        push di
+        mov cx, 28
+        rep movsw       
+        pop di
+        add di, 160     
+        pop cx
+        loop restore_bg_loop
+    pop ds              
+    ret
+
+draw_confirmation_box:
+    mov ax, 0xb800
+    mov es, ax
+    mov di, 1280 + 50
+    mov cx, 6
+    draw_box_loop:
+        push cx
+        push di
+        mov cx, 28
+        mov ax, 0x4F20  
+        rep stosw
+        pop di
+        add di, 160
+        pop cx
+        loop draw_box_loop
+    mov di, 1280 + 50
+    mov cx, 28
+    mov ax, 0x4FCD  
+    rep stosw
+    mov di, 1280 + 50 + (160*5)
+    mov cx, 28
+    rep stosw
+    mov di, 1440 + 58
+    mov si, confirm_msg1
+    mov cx, confirm_len1
+    mov ah, 0x4F        
+    draw_cnf1:
+        lodsb
+        stosw
+        loop draw_cnf1
+    mov di, 1760 + 58
+    mov si, confirm_msg2
+    mov cx, confirm_len2
+    mov ah, 0x4F
+    draw_cnf2:
+        lodsb
+        stosw
+        loop draw_cnf2
+    ret
+
+handle_quit_confirmation:
+    call stop_music_completely
+    mov byte [quit_confirm_active], 1
+    mov byte [confirm_selection], 0
+    call save_popup_bg
+    call draw_confirmation_box
+    confirm_wait_loop:
+        cmp byte [confirm_selection], 1 
+        je do_quit
+        cmp byte [confirm_selection], 2 
+        je do_cancel
+        jmp confirm_wait_loop
+    do_quit:
+        mov byte [death_reason], 2  ; Set reason to "Manual Quit"
+        jmp finish_program          ; Show End Screen first!
+    do_cancel:
+        call restore_popup_bg
+        mov byte [music_on], 1      ; Resume music
+        mov byte [quit_confirm_active], 0
+        mov byte [confirm_selection], 0
+        ret
+
+; ==========================================
+; LOGIC
+; ==========================================
+
+handle_objects_movement:
+    mov di, [obstacle_pos]
+    call erase_object
+    mov di, [obstacle2_pos]
+    call erase_object
+    mov di, [bonus_pos]
+    call erase_object
+    mov di, [fuel_pos]
+    call erase_object
+    
+    cmp word [obstacle_pos], 0
+    je check_obs2
+    add word [obstacle_pos], 160
+    cmp word [obstacle_pos], 3900 
+    jb check_obs2
+    mov word [obstacle_pos], 0    
+    check_obs2:
+    cmp word [obstacle2_pos], 0
+    je check_coin
+    add word [obstacle2_pos], 160
+    cmp word [obstacle2_pos], 3900
+    jb check_coin
+    mov word [obstacle2_pos], 0
+    check_coin:
+    cmp word [bonus_pos], 0
+    je check_fuel
+    add word [bonus_pos], 160
+    cmp word [bonus_pos], 3900
+    jb check_fuel
+    mov word [bonus_pos], 0
+    check_fuel:
+    cmp word [fuel_pos], 0
+    je spawn_phase
+    add word [fuel_pos], 160
+    cmp word [fuel_pos], 3900
+    jb spawn_phase
+    mov word [fuel_pos], 0
+    spawn_phase:
+    cmp word [obstacle_pos], 0
+    jne draw_objects_phase
+    call get_random
+    and ax, 15 
+    cmp ax, 0
+    jne draw_objects_phase
+    call spawn_obstacle_logic
+    draw_objects_phase:
+    call spawn_items_logic
+    mov di, [obstacle_pos]
+    call draw_obstacle_at
+    mov di, [obstacle2_pos]
+    call draw_obstacle_at
+    mov di, [bonus_pos]
+    call draw_coin_at
+    mov di, [fuel_pos]
+    call draw_fuel_at
+    ret
+
+spawn_obstacle_logic:
+    call get_random
+    mov bx, 3
+    xor dx, dx
+    div bx
+    mov di, 56
+    cmp dx, 0
+    je set_obs_pos
+    mov di, 80
+    cmp dx, 1
+    je set_obs_pos
+    mov di, 104
+    set_obs_pos:
+    mov [obstacle_pos], di
+    ret
+
+spawn_items_logic:
+    cmp word [bonus_pos], 0
+    jne check_fuel_spawn
+    call get_random
+    and ax, 7
+    cmp ax, 0
+    jne check_fuel_spawn
+    call get_random_lane
+    mov [bonus_pos], di
+    check_fuel_spawn:
+    cmp word [fuel_pos], 0
+    jne end_spawns
+    call get_random
+    and ax, 31
+    cmp ax, 0
+    jne end_spawns
+    call get_random_lane
+    mov [fuel_pos], di
+    end_spawns:
+    ret
+
+get_random_lane:
+    call get_random
+    mov bx, 3
+    xor dx, dx
+    div bx
+    mov di, 58
+    cmp dx, 0
+    je ret_lane
+    mov di, 82
+    cmp dx, 1
+    je ret_lane
+    mov di, 106
+    ret_lane:
+    ret
+
+handle_car_movement:
+    call erase_car
+    cmp byte [move_up_flag], 1
+    jne check_down
+    sub word [car_pos], 160
+    cmp word [car_pos], 1600 
+    jae reset_up_flag
+    mov word [car_pos], 1600
+    reset_up_flag:
+    mov byte [move_up_flag], 0
+    check_down:
+    cmp byte [move_down_flag], 1
+    jne update_lane_pos
+    add word [car_pos], 160
+    cmp word [car_pos], 3800 
+    jbe reset_down_flag
+    mov word [car_pos], 3800
+    reset_down_flag:
+    mov byte [move_down_flag], 0
+    update_lane_pos:
+    mov ax, [car_pos]
+    mov bl, 160
+    div bl
+    xor ah, ah
+    mov bl, 160
+    mul bl      
+    mov bx, [current_lane]
+    cmp bx, 0
+    je set_lane_0
+    cmp bx, 1
+    je set_lane_1
+    add ax, 106
+    jmp store_pos
+    set_lane_0:
+    add ax, 58  
+    jmp store_pos
+    set_lane_1:
+    add ax, 82  
+    store_pos:
+    mov [car_pos], ax
+    call draw_car
+    ret
+
+check_collisions:
+    cmp word [obstacle_pos], 0
+    je skip_obs1_collision
+    mov ax, [car_pos]
+    sub ax, [obstacle_pos]
+    call abs_ax
+    cmp ax, 4
+    jae skip_obs1_collision
+    jmp crash
+    
+    skip_obs1_collision:
+    cmp word [obstacle2_pos], 0
+    je skip_obs2_collision
+    mov ax, [car_pos]
+    sub ax, [obstacle2_pos] 
+    call abs_ax
+    cmp ax, 4
+    jae skip_obs2_collision
+    jmp crash
+    
+    skip_obs2_collision:
+    cmp word [bonus_pos], 0
+    je skip_coin_collision
+    mov ax, [car_pos]
+    sub ax, [bonus_pos]
+    call abs_ax
+    cmp ax, 4
+    jae skip_coin_collision
+    jmp collect_coin
+    
+    skip_coin_collision:
+    cmp word [fuel_pos], 0
+    je skip_fuel_collision
+    mov ax, [car_pos]
+    sub ax, [fuel_pos]
+    call abs_ax
+    cmp ax, 4
+    jae skip_fuel_collision
+    jmp collect_fuel
+    
+    skip_fuel_collision:
+    ret
+
+collect_coin:
+    call sfx_coin 
+    add word [score], 100
+    mov di, [bonus_pos]
+    mov word [bonus_pos], 0 
+    call erase_object
+    ret
+
+collect_fuel:
+    call sfx_fuel 
+    add word [fuel], 50
+    mov ax, 200
+    cmp [fuel], ax
+    jle f_ok
+    mov [fuel], ax
+    f_ok:
+    mov di, [fuel_pos]
+    mov word [fuel_pos], 0
+    call erase_object
+    mov byte [fuel_delay_counter], 24
+    ret
+
+crash:
+    call play_crash_animation
+    call delay_long       
+    mov byte [death_reason], 0    
+    jmp finish_program
+
+abs_ax:
+    cmp ax, 0
+    jge abs_done
+    neg ax
+    abs_done:
+    ret
+
+update_ui:
+    mov ax, 0xb800
+    mov es, ax
+    mov di, 4 
+    mov si, score_lbl
+    mov ah, 0x0E 
+    mov cx, 6
+    draw_s_lbl: 
+        lodsb
+        stosw
+        loop draw_s_lbl
+    mov ax, [score]
+    mov di, score_buffer+4
+    mov cx, 5
+    mov bx, 10
+    score_loop:
+        xor dx, dx
+        div bx
+        add dl, '0'
+        mov [di], dl
+        dec di
+        loop score_loop
+    mov di, 16
+    mov si, score_buffer
+    mov cx, 5
+    mov ah, 0x0F 
+    draw_s_val: 
+        lodsb
+        stosw
+        loop draw_s_val
+    cmp byte [fuel_delay_counter], 0
+    je fuel_drain_normal
+    dec byte [fuel_delay_counter]
+    jmp draw_fuel_bar
+    fuel_drain_normal:
+    inc byte [frame_counter]
+    mov al, [fuel_consumption_rate] 
+    cmp byte [frame_counter], al
+    jne draw_fuel_bar
+    mov byte [frame_counter], 0
+    dec word [fuel]
+    cmp word [fuel], 0
+    je fuel_empty
+    jmp draw_fuel_bar
+    fuel_empty:
+    mov word [fuel], 0
+    mov byte [death_reason], 1
+    jmp finish_program
+    draw_fuel_bar:
+    mov di, 100
+    mov si, fuel_lbl
+    mov ah, 0x0E
+    mov cx, 5
+    draw_f_lbl: 
+        lodsb
+        stosw
+        loop draw_f_lbl
+    mov ax, [fuel]
+    mov bl, 10
+    div bl
+    xor ah, ah
+    mov cx, ax
+    mov di, 112
+    push cx
+    cmp cx, 0
+    je empty_bar
+    cmp cx, 10
+    jb yellow_zone
+    mov ah, 0x0A
+    jmp draw_bar_loop
+    yellow_zone:
+    cmp cx, 5
+    jb red_zone
+    mov ah, 0x0E
+    jmp draw_bar_loop
+    red_zone:
+    mov ah, 0x0C
+    draw_bar_loop:
+    mov al, 0xDB
+    draw_f_bar: 
+        stosw
+        loop draw_f_bar
+    empty_bar:
+    pop cx
+    mov bx, 20
+    sub bx, cx
+    cmp bx, 0
+    jle ui_done
+    mov cx, bx
+    mov ax, 0x0020
+    clr_f_bar: 
+        stosw
+        loop clr_f_bar
+    ui_done:
+    ret
+
+; ==========================================
+; INTERRUPTS
+; ==========================================
+setup_interrupts:
+    cli 
+    mov ax, 3509h 
+    int 21h
+    mov [old_keyboard_isr], bx
+    mov [old_keyboard_isr+2], es
+    mov ax, 2509h 
+    mov dx, keyboard_isr
+    int 21h
+    sti 
+    ret
+
+restore_interrupts:
+    cli 
+    mov dx, [old_keyboard_isr]
+    mov ds, [old_keyboard_isr+2]
+    mov ax, 2509h 
+    int 21h
+    sti 
+    ret
+
+keyboard_isr:
+    push ax
+    push ds
+    mov ax, cs
+    mov ds, ax
+    in al, 60h 
+    cmp byte [quit_confirm_active], 1
+    je handle_confirmation_input
+    cmp al, 75
+    je key_left
+    cmp al, 77
+    je key_right
+    cmp al, 72
+    je key_up
+    cmp al, 80
+    je key_down
+    cmp al, 1
+    je key_esc
+    cmp al, 25
+    je key_pause
+    jmp ack_kb
+    handle_confirmation_input:
+    cmp al, 0x15
+    je set_yes
+    cmp al, 0x31
+    je set_no
+    cmp al, 0x01
+    je set_no
+    jmp ack_kb
+    set_yes:
+    mov byte [confirm_selection], 1
+    jmp ack_kb
+    set_no:
+    mov byte [confirm_selection], 2
+    jmp ack_kb
+key_esc: 
+    mov byte [esc_pressed], 1
+    jmp ack_kb
+key_left:
+    cmp word [current_lane], 0
+    je ack_kb
+    dec word [current_lane]
+    jmp ack_kb
+key_right:
+    cmp word [current_lane], 2
+    je ack_kb
+    inc word [current_lane]
+    jmp ack_kb
+key_up: 
+    mov byte [move_up_flag], 1
+    jmp ack_kb
+key_down: 
+    mov byte [move_down_flag], 1
+    jmp ack_kb
+key_pause:
+    xor byte [paused], 1
+    jmp ack_kb
+ack_kb:
+    in al, 61h
+    or al, 80h
+    out 61h, al
+    and al, 7Fh
+    out 61h, al
+    mov al, 20h
+    out 20h, al
+    pop ds
+    pop ax
+    iret
+
+; ==========================================
+; END SCREEN & EXIT
+; ==========================================
+
+finish_program:
+    call stop_music_completely
+    call restore_interrupts
+    
+    push cs
+    pop ds
+    call transition_wipe 
+    
+    mov ax, 0xb800
+    mov es, ax
+    mov di, 1600 + 62
+    mov si, gameover_msg
+    mov ah, 0x0E
+    mov cx, 17
+    draw_go: lodsb
+             stosw
+             loop draw_go
+    mov di, 1920 + 56
+    mov si, final_score_msg
+    mov ah, 0x0F
+    mov cx, 13
+    draw_final_lbl: lodsb
+                    stosw
+                    loop draw_final_lbl
+    mov ax, [score]
+    mov bx, 10000
+    xor dx, dx
+    div bx
+    add al, '0'
+    mov ah, 0x0B
+    mov [es:di], ax
+    add di, 2
+    mov ax, dx
+    mov bx, 1000
+    xor dx, dx
+    div bx
+    add al, '0'
+    mov ah, 0x0B
+    mov [es:di], ax
+    add di, 2
+    mov ax, dx
+    mov bx, 100
+    xor dx, dx
+    div bx
+    add al, '0'
+    mov ah, 0x0B
+    mov [es:di], ax
+    add di, 2
+    mov ax, dx
+    mov bx, 10
+    xor dx, dx
+    div bx
+    add al, '0'
+    mov ah, 0x0B
+    mov [es:di], ax
+    add di, 2
+    add dl, '0'
+    mov dh, 0x0B
+    mov [es:di], dx
+    
+    mov di, 1120 + 60
+    mov si, str_player_lbl
+    mov ah, 0x07
+    call print_label_loop
+    mov si, player_name
+    call print_label_loop
+    
+    mov di, 1280 + 60
+    mov si, str_id_lbl
+    mov ah, 0x07
+    call print_label_loop
+    mov si, player_id
+    call print_label_loop
+    
+    cmp byte [death_reason], 2  ; CHECK IF QUIT MANUALLY
+    je draw_quit_msg
+    cmp byte [death_reason], 1
+    je death_fuel
+    
+    ; CRASHED
+    mov di, 2240 + 64
+    mov si, rip_message
+    mov ah, 0x0C
+    mov cx, 14
+    draw_rip: lodsb
+              stosw
+              loop draw_rip
+    jmp show_restart_prompt
+    
+    death_fuel:
+    mov di, 2240 + 60
+    mov si, outfuel_msg
+    mov ah, 0x0C
+    mov cx, 14
+    draw_f_rip: lodsb
+                stosw
+                loop draw_f_rip
+    jmp show_restart_prompt
+
+    draw_quit_msg:
+    mov di, 2240 + 60
+    mov si, quit_message
+    mov ah, 0x0A
+    mov cx, 14
+    draw_q_msg: lodsb
+                stosw
+                loop draw_q_msg
+
+    show_restart_prompt:
+    mov di, 2720 + 44 ; Adjusted position for longer msg
+    mov si, restart_msg
+    mov ah, 0x0E
+    call print_label_loop
+    
+    wait_for_restart:
+    mov ah, 00h
+    int 16h
+    cmp al, 'r'
+    je do_restart
+    cmp al, 'R'
+    je do_restart
+    cmp al, 27          ; ESC Key
+    je exit_to_dos      ; CLEAN EXIT FROM END SCREEN
+    jmp wait_for_restart
+    
+    do_restart:
+    mov ax, 0003h
+    int 10h
+    
+    mov word [score], 0
+    mov word [fuel], 200
+    mov word [car_pos], 3762
+    mov word [old_car_pos], 3762
+    mov word [current_lane], 1
+    mov word [obstacle_pos], 0
+    mov word [obstacle2_pos], 0
+    mov word [bonus_pos], 0
+    mov word [fuel_pos], 0
+    mov byte [frame_counter], 0
+    mov byte [fuel_delay_counter], 0
+    mov byte [paused], 0
+    mov byte [esc_pressed], 0
+    mov byte [move_up_flag], 0
+    mov byte [move_down_flag], 0
+    mov word [music_idx], 0
+    mov byte [music_on], 1
+    
+    jmp start
+
+print_label_loop:
+    lodsb
+    cmp al, 0
+    je pl_done
+    stosw
+    jmp print_label_loop
+    pl_done:
+    ret
+
+; ==========================================
+; MAIN
+; ==========================================
+start:
+    mov ax, cs
+    mov ds, ax
+
+    mov ax, 0x0003
+    int 10h
+    mov ah, 01h
+    mov ch, 0x20
+    int 10h
+    
+    call get_player_details
+    call transition_wipe
+    call select_difficulty
+    call transition_wipe
+    call draw_background
+    call init_trees
+    call draw_trees
+    call draw_car
+    call update_ui
+    
+    ; Display "PRESS ANY KEY TO START"
+    mov ax, 0xb800
+    mov es, ax
+    mov di, 1920 + 58
+    mov si, ready_msg
+    mov cx, ready_len
+    mov ah, 0x8F 
+    ready_msg_loop:
+        lodsb
+        stosw
+        loop ready_msg_loop
+    
+    ; Wait for ANY key (using BIOS, NOT ISR)
+    mov ah, 0
+    int 16h
+    
+    ; Clear the "PRESS ANY KEY" message
+    mov di, 1920 + 58
+    mov cx, ready_len
+    mov ax, 0x0820
+    rep stosw
+    
+    ; NOW setup keyboard ISR (after user pressed key)
+    call setup_interrupts
+    
+    ; Reset all game state
+    mov byte [move_up_flag], 0
+    mov byte [move_down_flag], 0
+    mov byte [esc_pressed], 0
+    mov word [current_lane], 1
+    mov word [car_pos], 3762
+    
+    ; Redraw car at correct position
+    call draw_car
+    
+main_loop:
+    cmp byte [paused], 1
+    jne game_running
+    call draw_pause_overlay
+    pause_wait:
+        mov cx, 0xFFFF
+        pause_delay: loop pause_delay
+        cmp byte [paused], 1
+        je pause_wait
+    call clear_pause_overlay
+    call draw_background
+    call draw_trees
+    call draw_car
+    game_running:
+    call move_trees
+    call draw_trees
+    call update_road_lines       ; NEW: Animate road markings
+    call update_music            ; NEW: Play music
+    call handle_objects_movement  
+    call handle_car_movement      
+    call check_collisions
+    call update_ui
+    mov cx, [game_speed_delay]        
+    delay_outer:
+        push cx
+        mov cx, 0xFFFF
+        delay_inner: loop delay_inner
+        pop cx
+        loop delay_outer
+    cmp byte [esc_pressed], 1
+    je show_quit_confirm
+    jmp main_loop
+
+show_quit_confirm:
+    mov byte [esc_pressed], 0
+    call handle_quit_confirmation
+    jmp main_loop
+
+; ==========================================
+; CLEAN EXIT TO DOS (Fixes Distortion)
+; ==========================================
+exit_to_dos:
+    call stop_music_completely  ; Stop sound before exiting
+    mov ax, 0003h               ; RESET VIDEO MODE
+    int 10h                     
+    
+    mov ax, 4c00h               ; Terminate Program
+    int 21h
